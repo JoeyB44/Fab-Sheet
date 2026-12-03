@@ -154,6 +154,7 @@ main{padding:14px;}
 .pipe-diagram .pd-dirsym-line{stroke:var(--orange); stroke-width:1.5;}
 .pipe-diagram .pd-dirsym-dot{fill:var(--orange);}
 .pipe-diagram .pd-label{font-family:'JetBrains Mono',monospace; font-size:9px; fill:var(--ink-soft);}
+.pipe-diagram .pd-sub{font-family:'JetBrains Mono',monospace; font-size:8.5px; font-weight:700; fill:var(--ink-soft);}
 .pipe-diagram .pd-leader{stroke:var(--line); stroke-width:1; stroke-dasharray:2,2;}
 .pipe-diagram .pd-note{font-family:'Inter',sans-serif; font-size:9px; fill:var(--ink);}
 
@@ -204,7 +205,7 @@ main{padding:14px;}
   .pf-diagram .pd-dirsym{fill:#fff; stroke:#000;}
   .pf-diagram .pd-dirsym-line{stroke:#000;}
   .pf-diagram .pd-dirsym-dot{fill:#000;}
-  .pf-diagram .pd-label, .pf-diagram .pd-note{fill:#333;}
+  .pf-diagram .pd-label, .pf-diagram .pd-sub, .pf-diagram .pd-note{fill:#333;}
   .pf-diagram .pd-leader{stroke:#aaa; stroke-width:0.75;}
   .print-total{margin-top:16px; padding-top:10px; border-top:1.5px solid #000; font-weight:700; font-size:13px; text-align:right;}
   .print-footer{font-size:9.5px; color:#666; margin-top:14px;}
@@ -809,13 +810,23 @@ function renderGrandTotal(){
 // for toward the viewer, circled-X for away. Two outlets at the same
 // position with opposite directions (e.g. Up + Down) naturally draw as a
 // cross through the pipe line.
+// Short description printed under an outlet's position: its size and type,
+// e.g. 2-1/2" Grooved. Several outlets at one spot are joined with " / ".
+const OUTLET_TYPE_NAMES = { threaded: 'Threaded', grooved: 'Grooved', igs: 'IGS' };
+function outletDesc(o){
+  return [o.size || '', OUTLET_TYPE_NAMES[o.type] || ''].filter(Boolean).join(' ');
+}
+function outletGroupDesc(outlets){
+  return outlets.map(outletDesc).filter(Boolean).join(' / ');
+}
+
 function buildPipeDiagramSVG(seg){
   if(seg.length == null || isNaN(seg.length) || seg.length <= 0){
     return `<div class="pipe-diagram-empty">Enter a pipe length to place outlets</div>`;
   }
   const W = 640, padL = 22, padR = 42, lineY = 42;
   const usableW = W - padL - padR;
-  const labelRowH = 12, minLabelGap = 34; // px — enough room for a "10'-6"" label at this font size
+  const labelRowH = 22, minLabelGap = 88; // px — room for a position plus an outlet size/type line
   const posTolerance = 1/48; // ft (~1/4") — positions this close count as "the same point"
 
   // Group outlets that share (almost) the same position — e.g. an Up +
@@ -844,8 +855,8 @@ function buildPipeDiagramSVG(seg){
     g.row = row;
   });
   const rowCount = Math.max(1, rowLastX.length);
-  const H = 78 + (rowCount - 1) * labelRowH;
-  const labelBaseY = H - 6;
+  const H = 90 + (rowCount - 1) * labelRowH;
+  const labelBaseY = H - 16;
 
   function symbolFor(o, x, xs){
     if(o.direction === 'up') return `<line class="pd-stem" x1="${xs}" y1="${lineY-2}" x2="${xs}" y2="${lineY-6}"/>
@@ -873,9 +884,14 @@ function buildPipeDiagramSVG(seg){
       ? `<line class="pd-leader" x1="${xs}" y1="${lineY+10}" x2="${xs}" y2="${labelY+3}"/>`
       : '';
     const labelText = formatFeetInches(pos);
+    const descText = outletGroupDesc(outlets);
+    // Keep labels near the ends of the pipe from running off the drawing.
+    const anchor = x < padL + 30 ? 'start' : (x > W - padR - 30 ? 'end' : 'middle');
+    const lx = anchor === 'start' ? (x - 6).toFixed(1) : anchor === 'end' ? (x + 6).toFixed(1) : xs;
     marks += `
       ${leader}
-      <text class="pd-label" x="${xs}" y="${labelY}" text-anchor="middle">${escapeHtml(labelText)}</text>
+      <text class="pd-label" x="${lx}" y="${labelY}" text-anchor="${anchor}">${escapeHtml(labelText)}</text>
+      ${descText ? `<text class="pd-sub" x="${lx}" y="${labelY + 10}" text-anchor="${anchor}">${escapeHtml(descText)}</text>` : ''}
     `;
   });
   return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
@@ -1264,7 +1280,7 @@ function generateFabText(){
       const outletStrs = (seg.outlets||[]).filter(o=>o.pos!=null).map(o=>{
         const label = o.type === 'threaded' ? 'Threaded' : o.type === 'grooved' ? 'Grooved' : o.type === 'igs' ? 'IGS' : '?';
         const dirLabel = {up:'Up', down:'Down', left:'Left/away', right:'Right/toward'}[o.direction] || '';
-        return `${formatFeetInches(o.pos)} (${label}${dirLabel ? ', ' + dirLabel : ''})`;
+        return `${formatFeetInches(o.pos)} (${o.size ? o.size + ' ' : ''}${label}${dirLabel ? ', ' + dirLabel : ''})`;
       });
       if(outletStrs.length) lines.push('  Outlets: ' + outletStrs.join(', '));
       lines.push('');
@@ -1356,7 +1372,7 @@ function buildFabPdf(){
       doc.line(marginX, lineY, marginX + diagW, lineY);
       doc.ellipse(marginX + diagW + 8, lineY, 5, 4);
 
-      const rowH = 9, minGap = 26;
+      const rowH = 17, minGap = 56;
       const placed = (seg.outlets||[])
         .filter(o => o.pos != null && !isNaN(o.pos))
         .map(o=>{
@@ -1364,6 +1380,13 @@ function buildFabPdf(){
           return {o, x: marginX + (clamped/seg.length)*diagW};
         })
         .sort((a,b)=> a.x - b.x);
+      // Outlets at (almost) the same spot share one label.
+      const groupedPlaced = [];
+      placed.forEach(pl=>{
+        const g = groupedPlaced.find(g => Math.abs(g.o.pos - pl.o.pos) <= 1/48);
+        if(g) g.all.push(pl.o); else groupedPlaced.push({o: pl.o, x: pl.x, all: [pl.o]});
+      });
+      placed.length = 0; groupedPlaced.forEach(g => placed.push(g));
       const rowLastX = [];
       placed.forEach(p=>{
         let row = rowLastX.findIndex(lastX => p.x - lastX >= minGap);
@@ -1372,7 +1395,8 @@ function buildFabPdf(){
       });
       const rowCount = Math.max(1, rowLastX.length);
 
-      placed.forEach(({o, x, row})=>{
+      placed.forEach(({o: firstO, all, x, row})=>{
+       all.forEach(o=>{
         doc.setDrawColor(20); doc.setFillColor(20);
         if(o.direction === 'up'){
           doc.line(x, lineY-1, x, lineY-4);
@@ -1391,12 +1415,19 @@ function buildFabPdf(){
           doc.line(x, lineY-5, x, lineY+5);
           doc.circle(x, lineY, 1.3, 'F');
         }
+       });
+        const o = firstO;
         const labelY = lineY + 22 + row * rowH;
         if(row > 0){ doc.setDrawColor(170); doc.line(x, lineY+10, x, labelY-3); }
+        const nearLeft = x - marginX < 28, nearRight = (marginX + diagW) - x < 28;
+        const lAlign = nearLeft ? 'left' : nearRight ? 'right' : 'center';
+        const lx = nearLeft ? x - 3 : nearRight ? x + 3 : x;
         doc.setFont('helvetica','normal'); doc.setFontSize(7); doc.setTextColor(80);
-        doc.text(formatFeetInches(o.pos), x, labelY, {align:'center'});
+        doc.text(formatFeetInches(o.pos), lx, labelY, {align:lAlign});
+        const desc = outletGroupDesc(all);
+        if(desc){ doc.setFont('helvetica','bold'); doc.setFontSize(6.5); doc.text(desc, lx, labelY + 8, {align:lAlign}); }
       });
-      y = lineY + 22 + (rowCount - 1) * rowH + 12;
+      y = lineY + 22 + (rowCount - 1) * rowH + 18;
     } else {
       doc.setFont('helvetica','italic'); doc.setFontSize(8); doc.setTextColor(150);
       doc.text('(no length entered)', marginX, y+4); y += 16;
